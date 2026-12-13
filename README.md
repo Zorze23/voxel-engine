@@ -44,7 +44,7 @@ cmake --build build --config Release --parallel
 |---|---|
 | Mouse | Look |
 | W A S D | Move |
-| Space / C | Up / Down |
+| ↑ / ↓ (arrow keys) | Up / Down |
 | Left Shift | Move faster |
 | Left click / Right click | Break / Place block |
 | 1–7 or scroll wheel | Choose block |

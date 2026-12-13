@@ -250,8 +250,8 @@ void Game::frame() {
     if (down(GLFW_KEY_S)) cam.pos -= flat * speed;
     if (down(GLFW_KEY_D)) cam.pos += right * speed;
     if (down(GLFW_KEY_A)) cam.pos -= right * speed;
-    if (down(GLFW_KEY_SPACE)) cam.pos.y += speed;
-    if (down(GLFW_KEY_C)) cam.pos.y -= speed;
+    if (down(GLFW_KEY_UP)) cam.pos.y += speed;   // arrow up: fly up
+    if (down(GLFW_KEY_DOWN)) cam.pos.y -= speed; // arrow down: go down
 
     // --- World streaming -----------------------------------------------------
     world.update(cam.pos.x, cam.pos.z);
