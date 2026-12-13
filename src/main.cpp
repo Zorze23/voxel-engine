@@ -198,6 +198,7 @@ struct Game {
     Fog fog;
     double last = 0.0, titleTimer = 0.0;
     int frames = 0;
+    int shownSelection = -1; // last block selection reported to the web page
     FrameStats stats;
 
     Game(GLFWwindow* w, uint32_t seed, int r)
@@ -270,6 +271,14 @@ void Game::frame() {
     }
     in.leftClick = in.rightClick = false;
 
+#ifdef __EMSCRIPTEN__
+    // Tell the page which block is in hand so the hotbar can highlight it.
+    if (in.selected != shownSelection) {
+        shownSelection = in.selected;
+        EM_ASM({ if (window.voxOnSelect) window.voxOnSelect($0); }, in.selected);
+    }
+#endif
+
     // --- Render --------------------------------------------------------------
     const float aspect = in.fbHeight > 0 ? float(in.fbWidth) / float(in.fbHeight) : 1.0f;
     const Mat4 proj = perspective(70.0f * kPi / 180.0f, aspect, 0.1f, radius * CX * 1.6f);
@@ -314,6 +323,8 @@ void Game::frame() {
 }
 
 #ifdef __EMSCRIPTEN__
+Game* gGame = nullptr; // the page's hotbar can change the selected block through this
+
 void webFrame(void* game) { static_cast<Game*>(game)->frame(); }
 #endif
 
@@ -353,6 +364,7 @@ int run(int argc, char** argv) {
 
 #ifdef __EMSCRIPTEN__
     Game* game = new Game(window, seed, radius); // lives until the tab closes
+    gGame = game;
     glfwSetWindowUserPointer(window, &game->in);
     glfwSetKeyCallback(window, onKey);
     glfwSetScrollCallback(window, onScroll);
@@ -387,6 +399,13 @@ int run(int argc, char** argv) {
 }
 
 } // namespace
+
+#ifdef __EMSCRIPTEN__
+// Called from JavaScript when a hotbar slot is clicked.
+extern "C" EMSCRIPTEN_KEEPALIVE void vox_select_block(int index) {
+    if (gGame && index >= 0 && index < kPaletteSize) gGame->in.selected = index;
+}
+#endif
 
 int main(int argc, char** argv) {
     try {
