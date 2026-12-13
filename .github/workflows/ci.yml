@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (core + tests, no window needed)
+        run: cmake -S . -B build -DVOX_BUILD_GAME=OFF -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Unit tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Benchmark
+        shell: bash
+        run: |
+          if [ -f build/Release/voxbench.exe ]; then build/Release/voxbench.exe 8; else build/voxbench 8; fi
+
+  build-game:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install X11 development packages for GLFW
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl-dev
+      - name: Build game
+        run: |
+          cmake -S . -B build -DVOX_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
