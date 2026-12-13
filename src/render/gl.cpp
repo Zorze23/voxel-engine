@@ -2,6 +2,8 @@
 
 #include <cstdio>
 
+#ifndef __EMSCRIPTEN__ // the web build uses the browser's WebGL directly
+
 namespace vox::gl {
 
 #define VOX_GL_DEFINE(ret, name, ...) PFN_##name name = nullptr;
@@ -22,3 +24,5 @@ bool loadGL(LoadProc load) {
 }
 
 } // namespace vox::gl
+
+#endif

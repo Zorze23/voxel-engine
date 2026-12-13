@@ -11,7 +11,7 @@ public:
     Shader(const Shader&) = delete;
     Shader& operator=(const Shader&) = delete;
 
-    // Compiles and links; throws std::runtime_error with the GL log on failure.
+    // Compiles and links (the #version line is added automatically); throws std::runtime_error with the GL log on failure.
     void build(const char* vertexSrc, const char* fragmentSrc);
 
     void use() const;

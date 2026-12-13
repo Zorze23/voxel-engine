@@ -1,5 +1,7 @@
 # Voxel Engine
 
+**▶ Play it in your browser: https://zorze23.github.io/voxel-engine/**
+
 A Minecraft-style voxel engine written from scratch in C++17 and OpenGL 3.3. It generates infinite procedural terrain, streams chunks in on a thread pool, and lets you break and place blocks.
 
 > 📸 **Add a GIF here.** Record 10 seconds of flying over terrain and breaking blocks (ScreenToGif on Windows, Kap on macOS, Peek on Linux). It is the most important part of this README.
@@ -15,6 +17,7 @@ A Minecraft-style voxel engine written from scratch in C++17 and OpenGL 3.3. It 
 - **Frustum culling:** chunks outside the camera's view are never drawn.
 - **Block editing:** a voxel DDA raycast (Amanatides & Woo) picks the targeted block, which you can then break or place. Edits on a chunk border remesh the neighbouring chunks too.
 - **No graphics libraries beyond GLFW:** the OpenGL function loader, the matrix and vector math, and the noise are all written by hand.
+- **Runs on desktop and in the browser:** the same C++ code compiles to a native app (OpenGL 3.3) and to WebAssembly (WebGL 2). In the browser, jobs run on the main thread in time-sliced batches of 6 ms per frame instead of on worker threads.
 - **Tested:** GoogleTest unit tests cover the core, and GitHub Actions runs them on Linux and Windows on every push.
 
 ## Build
@@ -41,15 +44,25 @@ cmake --build build --config Release --parallel
 |---|---|
 | Mouse | Look |
 | W A S D | Move |
-| Space / Left Shift | Up / Down |
-| Left Ctrl | Move faster |
+| Space / C | Up / Down |
+| Left Shift | Move faster |
 | Left click / Right click | Break / Place block |
 | 1–7 or scroll wheel | Choose block |
-| F | Wireframe (shows the culling working) |
-| V | Turn vsync on or off (turn it off to measure real FPS) |
+| F | Wireframe (shows the culling working; desktop only) |
+| V | Turn vsync on or off (turn it off to measure real FPS; desktop only) |
 | Esc | Release mouse; press again to quit |
 
 The title bar shows live stats: FPS, loaded, drawn and frustum-culled chunks, and the hidden-face culling percentage.
+
+## Web build
+
+GitHub Actions builds the web version and deploys it to GitHub Pages on every push to `main` (see `.github/workflows/pages.yml`). To build it yourself, install [Emscripten](https://emscripten.org/docs/getting_started/downloads.html) and run:
+
+```bash
+emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release
+cmake --build build-web
+python3 -m http.server -d build-web   # then open http://localhost:8000/voxel.html
+```
 
 ## Tests and benchmark
 
@@ -79,14 +92,16 @@ src/
 │   ├── Chunk.hpp          # 16x128x16 block storage, coordinate helpers
 │   ├── TerrainGenerator.* # height layers, biomes, trees
 │   ├── Mesher.*           # face culling, ambient occlusion -> vertex/index buffers
-│   ├── ThreadPool.hpp     # worker threads + job queue
+│   ├── ThreadPool.hpp     # worker threads + job queue (time-sliced on the web)
 │   ├── World.*            # streaming: generate -> mesh -> hand to renderer -> unload
 │   └── Raycast.*          # voxel DDA for block picking
 ├── render/
 │   ├── gl.*               # hand-written OpenGL 3.3 function loader
 │   ├── Shader.*           # compile/link helpers
 │   └── Renderer.*         # GPU buffers per chunk, frustum-culled drawing, fog
-└── main.cpp               # window, input, camera, game loop
+└── main.cpp               # window, input, camera, game loop (desktop + browser)
+web/
+└── shell.html             # web page around the WebAssembly build: overlay, HUD
 ```
 
 Each frame, the main thread calls `World::update()`, which:
@@ -106,4 +121,4 @@ Each mesh is tagged with a version number. If the player edits a chunk while its
 - **A texture atlas** instead of vertex colours.
 - **Player physics:** AABB collision and gravity, to replace flying.
 - **Water** with a separate transparent render pass.
-- **A WebAssembly build** with Emscripten, so people can play it in the browser from your portfolio.
+- **Multithreading on the web** with Emscripten pthreads (needs cross-origin isolation headers).

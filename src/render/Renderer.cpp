@@ -5,7 +5,7 @@ using namespace gl;
 
 namespace {
 
-const char* kVertexShader = R"(#version 330 core
+const char* kVertexShader = R"(
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aColor;
 uniform mat4 uViewProj;
@@ -19,7 +19,7 @@ void main() {
 }
 )";
 
-const char* kFragmentShader = R"(#version 330 core
+const char* kFragmentShader = R"(
 in vec3 vColor;
 in float vDist;
 uniform vec3 uFogColor;

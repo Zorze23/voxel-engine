@@ -7,7 +7,10 @@ namespace vox {
 using namespace gl;
 
 namespace {
-GLuint compile(GLenum type, const char* src) {
+GLuint compile(GLenum type, const char* body) {
+    // Prepend the right #version line: GLSL 330 on desktop, GLSL ES 300 on the web.
+    const std::string full = std::string(VOX_GLSL_HEADER) + body;
+    const char* src = full.c_str();
     const GLuint s = glCreateShader(type);
     glShaderSource(s, 1, &src, nullptr);
     glCompileShader(s);
@@ -24,7 +27,7 @@ GLuint compile(GLenum type, const char* src) {
 } // namespace
 
 Shader::~Shader() {
-    if (program_ && glDeleteProgram) glDeleteProgram(program_);
+    if (program_) glDeleteProgram(program_);
 }
 
 void Shader::build(const char* vertexSrc, const char* fragmentSrc) {

@@ -14,8 +14,15 @@ endif()
 option(VOX_BUILD_GAME  "Build the windowed game (downloads GLFW)" ON)
 option(VOX_BUILD_TESTS "Build unit tests (downloads GoogleTest)"  ON)
 
+# Web build (emcmake cmake ...): game only, no tests/benchmark, no native threads.
+if(EMSCRIPTEN)
+  set(VOX_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+endif()
+
 include(FetchContent)
-find_package(Threads REQUIRED)
+if(NOT EMSCRIPTEN)
+  find_package(Threads REQUIRED)
+endif()
 
 if(MSVC)
   set(VOX_WARNINGS /W4 /permissive-)
@@ -32,33 +39,51 @@ add_library(voxcore STATIC
   src/core/World.cpp
 )
 target_include_directories(voxcore PUBLIC src)
-target_link_libraries(voxcore PUBLIC Threads::Threads)
+if(NOT EMSCRIPTEN)
+  target_link_libraries(voxcore PUBLIC Threads::Threads)
+endif()
 target_compile_options(voxcore PRIVATE ${VOX_WARNINGS})
 
 # ---- Headless benchmark ------------------------------------------------------
-add_executable(voxbench bench/bench.cpp)
-target_link_libraries(voxbench PRIVATE voxcore)
-target_compile_options(voxbench PRIVATE ${VOX_WARNINGS})
+if(NOT EMSCRIPTEN)
+  add_executable(voxbench bench/bench.cpp)
+  target_link_libraries(voxbench PRIVATE voxcore)
+  target_compile_options(voxbench PRIVATE ${VOX_WARNINGS})
+endif()
 
 # ---- Game --------------------------------------------------------------------
 if(VOX_BUILD_GAME)
-  set(GLFW_BUILD_DOCS     OFF CACHE BOOL "" FORCE)
-  set(GLFW_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
-  set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-  set(GLFW_INSTALL        OFF CACHE BOOL "" FORCE)
-  set(GLFW_BUILD_WAYLAND  OFF CACHE BOOL "" FORCE) # X11 only on Linux: fewer system deps
-  FetchContent_Declare(glfw
-    URL https://github.com/glfw/glfw/releases/download/3.4/glfw-3.4.zip)
-  FetchContent_MakeAvailable(glfw)
-
   add_executable(voxel
     src/main.cpp
     src/render/gl.cpp
     src/render/Shader.cpp
     src/render/Renderer.cpp
   )
-  target_link_libraries(voxel PRIVATE voxcore glfw)
+  target_link_libraries(voxel PRIVATE voxcore)
   target_compile_options(voxel PRIVATE ${VOX_WARNINGS})
+
+  if(EMSCRIPTEN)
+    # Produces voxel.html + voxel.js + voxel.wasm (WebGL 2, Emscripten's GLFW).
+    set_target_properties(voxel PROPERTIES SUFFIX ".html")
+    target_link_options(voxel PRIVATE
+      -sUSE_GLFW=3
+      -sMIN_WEBGL_VERSION=2
+      -sMAX_WEBGL_VERSION=2
+      -sALLOW_MEMORY_GROWTH=1
+      -sINITIAL_MEMORY=67108864
+      --shell-file ${CMAKE_SOURCE_DIR}/web/shell.html)
+    set_property(TARGET voxel APPEND PROPERTY LINK_DEPENDS ${CMAKE_SOURCE_DIR}/web/shell.html)
+  else()
+    set(GLFW_BUILD_DOCS     OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(GLFW_INSTALL        OFF CACHE BOOL "" FORCE)
+    set(GLFW_BUILD_WAYLAND  OFF CACHE BOOL "" FORCE) # X11 only on Linux: fewer system deps
+    FetchContent_Declare(glfw
+      URL https://github.com/glfw/glfw/releases/download/3.4/glfw-3.4.zip)
+    FetchContent_MakeAvailable(glfw)
+    target_link_libraries(voxel PRIVATE glfw)
+  endif()
 endif()
 
 # ---- Tests -------------------------------------------------------------------

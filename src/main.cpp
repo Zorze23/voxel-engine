@@ -1,6 +1,12 @@
 // Voxel Engine - entry point: window, input, camera, game loop.
+// Builds for desktop (GLFW + OpenGL 3.3) and the web (Emscripten + WebGL 2).
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#include <emscripten/html5.h>
+#endif
 
 #include "core/Math.hpp"
 #include "core/Raycast.hpp"
@@ -27,6 +33,12 @@ constexpr Block kPalette[] = {Block::Grass, Block::Dirt, Block::Stone, Block::Sa
                               Block::Wood,  Block::Leaves, Block::Snow};
 constexpr int kPaletteSize = int(sizeof(kPalette) / sizeof(kPalette[0]));
 
+#ifdef __EMSCRIPTEN__
+constexpr int kDefaultRadius = 8; // single-threaded in the browser: keep it smaller
+#else
+constexpr int kDefaultRadius = 12;
+#endif
+
 struct Camera {
     Vec3 pos;
     float yaw = -90.0f; // degrees; -90 looks down -Z
@@ -42,7 +54,7 @@ struct InputState {
     bool firstMouse = true;
     double lastX = 0, lastY = 0;
     float mouseDX = 0, mouseDY = 0;
-    bool captured = true;
+    bool captured = false;
     bool leftClick = false, rightClick = false;
     bool wireframe = false;
     bool vsync = true;
@@ -50,13 +62,15 @@ struct InputState {
     int fbWidth = 1280, fbHeight = 720;
 };
 
+InputState& input(GLFWwindow* w) { return *static_cast<InputState*>(glfwGetWindowUserPointer(w)); }
+
+// ---- Desktop mouse handling (GLFW) ------------------------------------------
+#ifndef __EMSCRIPTEN__
 void setCaptured(GLFWwindow* w, InputState& in, bool captured) {
     in.captured = captured;
     in.firstMouse = true;
     glfwSetInputMode(w, GLFW_CURSOR, captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
 }
-
-InputState& input(GLFWwindow* w) { return *static_cast<InputState*>(glfwGetWindowUserPointer(w)); }
 
 void onCursor(GLFWwindow* w, double x, double y) {
     InputState& in = input(w);
@@ -80,17 +94,52 @@ void onMouseButton(GLFWwindow* w, int button, int action, int) {
     if (button == GLFW_MOUSE_BUTTON_RIGHT) in.rightClick = true;
 }
 
+void onFramebufferSize(GLFWwindow* w, int width, int height) {
+    InputState& in = input(w);
+    in.fbWidth = width;
+    in.fbHeight = height;
+    glViewport(0, 0, width, height);
+}
+#endif
+
+// ---- Web mouse handling (pointer lock via the browser) ----------------------
+#ifdef __EMSCRIPTEN__
+EM_BOOL onWebMouseMove(int, const EmscriptenMouseEvent* e, void* user) {
+    InputState& in = *static_cast<InputState*>(user);
+    if (in.captured) {
+        in.mouseDX += float(e->movementX);
+        in.mouseDY += float(e->movementY);
+    }
+    return EM_TRUE;
+}
+
+EM_BOOL onWebMouseDown(int, const EmscriptenMouseEvent* e, void* user) {
+    InputState& in = *static_cast<InputState*>(user);
+    if (!in.captured) {
+        emscripten_request_pointerlock("#canvas", EM_TRUE);
+        return EM_TRUE;
+    }
+    if (e->button == 0) in.leftClick = true;
+    if (e->button == 2) in.rightClick = true;
+    return EM_TRUE;
+}
+#endif
+
 void onKey(GLFWwindow* w, int key, int, int action, int) {
     if (action != GLFW_PRESS) return;
     InputState& in = input(w);
     if (key == GLFW_KEY_ESCAPE) {
+#ifndef __EMSCRIPTEN__ // in the browser, Esc releases the pointer lock by itself
         if (in.captured) setCaptured(w, in, false);
         else glfwSetWindowShouldClose(w, GLFW_TRUE);
+#endif
     } else if (key == GLFW_KEY_F) {
         in.wireframe = !in.wireframe;
     } else if (key == GLFW_KEY_V) {
+#ifndef __EMSCRIPTEN__
         in.vsync = !in.vsync;
         glfwSwapInterval(in.vsync ? 1 : 0);
+#endif
     } else if (key >= GLFW_KEY_1 && key < GLFW_KEY_1 + kPaletteSize) {
         in.selected = key - GLFW_KEY_1;
     }
@@ -99,13 +148,6 @@ void onKey(GLFWwindow* w, int key, int, int action, int) {
 void onScroll(GLFWwindow* w, double, double dy) {
     InputState& in = input(w);
     in.selected = (in.selected + (dy < 0 ? 1 : kPaletteSize - 1)) % kPaletteSize;
-}
-
-void onFramebufferSize(GLFWwindow* w, int width, int height) {
-    InputState& in = input(w);
-    in.fbWidth = width;
-    in.fbHeight = height;
-    glViewport(0, 0, width, height);
 }
 
 // 12 edges of a slightly enlarged unit cube, as GL_LINES.
@@ -128,8 +170,140 @@ std::vector<float> crosshair(float aspect, Color col) {
             0, -s, 0, col.r, col.g, col.b, 0, s, 0, col.r, col.g, col.b};
 }
 
+// Everything that lives for the whole session. Heap-allocated on the web,
+// because the browser owns the main loop and run() never returns normally.
+struct Game {
+    GLFWwindow* window;
+    int radius;
+    World world;
+    Renderer renderer;
+    Camera cam;
+    InputState in;
+    Vec3 sky{0.62f, 0.78f, 0.95f};
+    Fog fog;
+    double last = 0.0, titleTimer = 0.0;
+    int frames = 0;
+    FrameStats stats;
+
+    Game(GLFWwindow* w, uint32_t seed, int r)
+        : window(w), radius(r), world(seed, r), fog{sky, r * CX * 0.55f, r * CX * 0.95f} {
+        renderer.init();
+        cam.pos = {8.5f, float(world.heightAt(8, 8)) + 12.0f, 8.5f};
+        last = glfwGetTime();
+    }
+
+    ~Game() { renderer.shutdown(); }
+
+    void frame();
+};
+
+void Game::frame() {
+    const double now = glfwGetTime();
+    const float dt = float(std::min(now - last, 0.1));
+    last = now;
+
+    // --- Input ---------------------------------------------------------------
+    glfwPollEvents();
+#ifdef __EMSCRIPTEN__
+    EmscriptenPointerlockChangeEvent pl;
+    if (emscripten_get_pointerlock_status(&pl) == EMSCRIPTEN_RESULT_SUCCESS) in.captured = pl.isActive;
+
+    // Keep the canvas resolution matched to its on-screen size.
+    double cssW = 0, cssH = 0;
+    emscripten_get_element_css_size("#canvas", &cssW, &cssH);
+    const double dpr = std::min(emscripten_get_device_pixel_ratio(), 1.5);
+    const int w = std::max(1, int(cssW * dpr)), h = std::max(1, int(cssH * dpr));
+    if (w != in.fbWidth || h != in.fbHeight) {
+        emscripten_set_canvas_element_size("#canvas", w, h);
+        in.fbWidth = w;
+        in.fbHeight = h;
+        glViewport(0, 0, w, h);
+    }
+#endif
+    cam.yaw += in.mouseDX * 0.1f;
+    cam.pitch = std::clamp(cam.pitch - in.mouseDY * 0.1f, -89.0f, 89.0f);
+    in.mouseDX = in.mouseDY = 0;
+
+    const Vec3 fwd = cam.forward();
+    const Vec3 flat = normalize({fwd.x, 0.0f, fwd.z});
+    const Vec3 right = normalize(cross(flat, {0, 1, 0}));
+    float speed = 14.0f * dt;
+    auto down = [&](int key) { return glfwGetKey(window, key) == GLFW_PRESS; };
+    if (down(GLFW_KEY_LEFT_SHIFT)) speed *= 4.0f;
+    if (down(GLFW_KEY_W)) cam.pos += flat * speed;
+    if (down(GLFW_KEY_S)) cam.pos -= flat * speed;
+    if (down(GLFW_KEY_D)) cam.pos += right * speed;
+    if (down(GLFW_KEY_A)) cam.pos -= right * speed;
+    if (down(GLFW_KEY_SPACE)) cam.pos.y += speed;
+    if (down(GLFW_KEY_C)) cam.pos.y -= speed;
+
+    // --- World streaming -----------------------------------------------------
+    world.update(cam.pos.x, cam.pos.z);
+    for (const ChunkPos& p : world.takeUnloaded()) renderer.removeChunk(p);
+    for (const MeshResult& r : world.takeReadyMeshes(24)) renderer.uploadChunk(r);
+
+    // --- Block picking / editing ---------------------------------------------
+    auto solid = [&](int x, int y, int z) { return isSolid(world.getBlock(x, y, z)); };
+    const auto hit = raycastVoxels(cam.pos, fwd, kReach, solid);
+    if (hit && in.leftClick) world.setBlock(hit->x, hit->y, hit->z, Block::Air);
+    if (hit && in.rightClick) {
+        const int cx = int(std::floor(cam.pos.x)), cy = int(std::floor(cam.pos.y)),
+                  cz = int(std::floor(cam.pos.z));
+        const bool insideCamera = hit->prevX == cx && hit->prevZ == cz &&
+                                  (hit->prevY == cy || hit->prevY == cy - 1);
+        if (!insideCamera) world.setBlock(hit->prevX, hit->prevY, hit->prevZ, kPalette[in.selected]);
+    }
+    in.leftClick = in.rightClick = false;
+
+    // --- Render --------------------------------------------------------------
+    const float aspect = in.fbHeight > 0 ? float(in.fbWidth) / float(in.fbHeight) : 1.0f;
+    const Mat4 proj = perspective(70.0f * kPi / 180.0f, aspect, 0.1f, radius * CX * 1.6f);
+    const Mat4 view = lookAt(cam.pos, cam.pos + fwd, {0, 1, 0});
+    const Mat4 viewProj = proj * view;
+
+    glClearColor(sky.x, sky.y, sky.z, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+#ifndef __EMSCRIPTEN__ // WebGL has no wireframe mode
+    glPolygonMode(GL_FRONT_AND_BACK, in.wireframe ? GL_LINE : GL_FILL);
+#endif
+    stats = renderer.drawWorld(viewProj, cam.pos, fog);
+#ifndef __EMSCRIPTEN__
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+#endif
+
+    if (hit) renderer.drawLines(blockOutline(hit->x, hit->y, hit->z), viewProj, true);
+    renderer.drawLines(crosshair(aspect, blockColor(kPalette[in.selected], 2)), Mat4::identity(), false);
+
+#ifndef __EMSCRIPTEN__ // the browser presents the frame itself
+    glfwSwapBuffers(window);
+#endif
+
+    // --- Stats (window title on desktop; the web page shows them as a HUD) ---
+    ++frames;
+    titleTimer += dt;
+    if (titleTimer >= 0.5) {
+        const double fps = frames / titleTimer;
+        const size_t naive = renderer.totalNaiveFaces();
+        const double culled = naive ? 100.0 * (1.0 - double(renderer.totalFaces()) / double(naive)) : 0.0;
+        char title[256];
+        std::snprintf(title, sizeof(title),
+                      "Voxel Engine | %.0f FPS | chunks %zu (drawn %d, frustum-culled %d) | "
+                      "faces %.2fM, %.1f%% hidden-face culled | block: %s [1-7]",
+                      fps, renderer.gpuChunks(), stats.chunksDrawn, stats.chunksCulled,
+                      stats.facesDrawn / 1e6, culled, blockName(kPalette[in.selected]));
+        glfwSetWindowTitle(window, title);
+        frames = 0;
+        titleTimer = 0.0;
+    }
+}
+
+#ifdef __EMSCRIPTEN__
+void webFrame(void* game) { static_cast<Game*>(game)->frame(); }
+#endif
+
 int run(int argc, char** argv) {
-    const int radius = argc > 1 ? std::max(2, std::atoi(argv[1])) : 12;
+    const int radius = argc > 1 ? std::max(2, std::atoi(argv[1])) : kDefaultRadius;
     const uint32_t seed = argc > 2 ? uint32_t(std::strtoul(argv[2], nullptr, 10)) : 1337u;
 
     if (!glfwInit()) {
@@ -149,7 +323,6 @@ int run(int argc, char** argv) {
         return 1;
     }
     glfwMakeContextCurrent(window);
-    glfwSwapInterval(1);
 
     if (!gl::loadGL([](const char* name) { return reinterpret_cast<void*>(glfwGetProcAddress(name)); })) {
         glfwTerminate();
@@ -158,124 +331,42 @@ int run(int argc, char** argv) {
     std::printf("OpenGL %s on %s\n", reinterpret_cast<const char*>(glGetString(GL_VERSION)),
                 reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
 
-    InputState in;
-    glfwSetWindowUserPointer(window, &in);
-    glfwSetCursorPosCallback(window, onCursor);
-    glfwSetMouseButtonCallback(window, onMouseButton);
-    glfwSetKeyCallback(window, onKey);
-    glfwSetScrollCallback(window, onScroll);
-    glfwSetFramebufferSizeCallback(window, onFramebufferSize);
-    glfwGetFramebufferSize(window, &in.fbWidth, &in.fbHeight);
-    glViewport(0, 0, in.fbWidth, in.fbHeight);
-    setCaptured(window, in, true);
-
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
     glCullFace(GL_BACK);
     glFrontFace(GL_CCW);
+
+#ifdef __EMSCRIPTEN__
+    Game* game = new Game(window, seed, radius); // lives until the tab closes
+    glfwSetWindowUserPointer(window, &game->in);
+    glfwSetKeyCallback(window, onKey);
+    glfwSetScrollCallback(window, onScroll);
+    emscripten_set_mousemove_callback("#canvas", &game->in, EM_TRUE, onWebMouseMove);
+    emscripten_set_mousedown_callback("#canvas", &game->in, EM_TRUE, onWebMouseDown);
+    std::printf("Seed %u, render radius %d chunks, time-sliced jobs on the main thread\n", seed, radius);
+    emscripten_set_main_loop_arg(webFrame, game, 0, true); // never returns
+#else
+    glfwSwapInterval(1);
     glLineWidth(2.0f);
-
     {
-        World world(seed, radius);
-        Renderer renderer;
-        renderer.init();
-
-        Camera cam;
-        cam.pos = {8.5f, float(world.heightAt(8, 8)) + 12.0f, 8.5f};
-
-        const Vec3 sky{0.62f, 0.78f, 0.95f};
-        const Fog fog{sky, radius * CX * 0.55f, radius * CX * 0.95f};
-
-        double last = glfwGetTime(), titleTimer = 0.0;
-        int frames = 0;
-        FrameStats stats;
-
+        Game game(window, seed, radius);
+        glfwSetWindowUserPointer(window, &game.in);
+        glfwSetCursorPosCallback(window, onCursor);
+        glfwSetMouseButtonCallback(window, onMouseButton);
+        glfwSetKeyCallback(window, onKey);
+        glfwSetScrollCallback(window, onScroll);
+        glfwSetFramebufferSizeCallback(window, onFramebufferSize);
+        glfwGetFramebufferSize(window, &game.in.fbWidth, &game.in.fbHeight);
+        glViewport(0, 0, game.in.fbWidth, game.in.fbHeight);
+        setCaptured(window, game.in, true);
         std::printf("Seed %u, render radius %d chunks, %zu worker threads\n", seed, radius,
-                    world.workerThreads());
+                    game.world.workerThreads());
 
-        while (!glfwWindowShouldClose(window)) {
-            const double now = glfwGetTime();
-            const float dt = float(std::min(now - last, 0.1));
-            last = now;
-
-            // --- Input -------------------------------------------------------
-            glfwPollEvents();
-            cam.yaw += in.mouseDX * 0.1f;
-            cam.pitch = std::clamp(cam.pitch - in.mouseDY * 0.1f, -89.0f, 89.0f);
-            in.mouseDX = in.mouseDY = 0;
-
-            const Vec3 fwd = cam.forward();
-            const Vec3 flat = normalize({fwd.x, 0.0f, fwd.z});
-            const Vec3 right = normalize(cross(flat, {0, 1, 0}));
-            float speed = 14.0f * dt;
-            if (glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS) speed *= 4.0f;
-            if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS) cam.pos += flat * speed;
-            if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS) cam.pos -= flat * speed;
-            if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS) cam.pos += right * speed;
-            if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS) cam.pos -= right * speed;
-            if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS) cam.pos.y += speed;
-            if (glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) cam.pos.y -= speed;
-
-            // --- World streaming ---------------------------------------------
-            world.update(cam.pos.x, cam.pos.z);
-            for (const ChunkPos& p : world.takeUnloaded()) renderer.removeChunk(p);
-            for (const MeshResult& r : world.takeReadyMeshes(24)) renderer.uploadChunk(r);
-
-            // --- Block picking / editing -------------------------------------
-            auto solid = [&](int x, int y, int z) { return isSolid(world.getBlock(x, y, z)); };
-            const auto hit = raycastVoxels(cam.pos, fwd, kReach, solid);
-            if (hit && in.leftClick) world.setBlock(hit->x, hit->y, hit->z, Block::Air);
-            if (hit && in.rightClick) {
-                const int cx = int(std::floor(cam.pos.x)), cy = int(std::floor(cam.pos.y)),
-                          cz = int(std::floor(cam.pos.z));
-                const bool insideCamera = hit->prevX == cx && hit->prevZ == cz &&
-                                          (hit->prevY == cy || hit->prevY == cy - 1);
-                if (!insideCamera) world.setBlock(hit->prevX, hit->prevY, hit->prevZ, kPalette[in.selected]);
-            }
-            in.leftClick = in.rightClick = false;
-
-            // --- Render ------------------------------------------------------
-            const float aspect = in.fbHeight > 0 ? float(in.fbWidth) / float(in.fbHeight) : 1.0f;
-            const Mat4 proj = perspective(70.0f * kPi / 180.0f, aspect, 0.1f, radius * CX * 1.6f);
-            const Mat4 view = lookAt(cam.pos, cam.pos + fwd, {0, 1, 0});
-            const Mat4 viewProj = proj * view;
-
-            glClearColor(sky.x, sky.y, sky.z, 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-            glPolygonMode(GL_FRONT_AND_BACK, in.wireframe ? GL_LINE : GL_FILL);
-            stats = renderer.drawWorld(viewProj, cam.pos, fog);
-            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-
-            if (hit) renderer.drawLines(blockOutline(hit->x, hit->y, hit->z), viewProj, true);
-            renderer.drawLines(crosshair(aspect, blockColor(kPalette[in.selected], 2)), Mat4::identity(), false);
-
-            glfwSwapBuffers(window);
-
-            // --- Stats in the title bar (also your resume numbers) -----------
-            ++frames;
-            titleTimer += dt;
-            if (titleTimer >= 0.5) {
-                const double fps = frames / titleTimer;
-                const size_t naive = renderer.totalNaiveFaces();
-                const double culled = naive ? 100.0 * (1.0 - double(renderer.totalFaces()) / double(naive)) : 0.0;
-                char title[256];
-                std::snprintf(title, sizeof(title),
-                              "Voxel Engine | %.0f FPS | chunks %zu (drawn %d, frustum-culled %d) | "
-                              "faces %.2fM, %.1f%% hidden-face culled | block: %s [1-7] | vsync %s [V]",
-                              fps, renderer.gpuChunks(), stats.chunksDrawn, stats.chunksCulled,
-                              stats.facesDrawn / 1e6, culled, blockName(kPalette[in.selected]),
-                              in.vsync ? "on" : "off");
-                glfwSetWindowTitle(window, title);
-                frames = 0;
-                titleTimer = 0.0;
-            }
-        }
-        renderer.shutdown();
+        while (!glfwWindowShouldClose(window)) game.frame();
     } // World (and its worker threads) and Renderer are destroyed while the GL context is alive
-
     glfwDestroyWindow(window);
     glfwTerminate();
+#endif
     return 0;
 }
 

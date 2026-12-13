@@ -4,6 +4,31 @@
 // the macro generates the pointer declarations, definitions and loading code.
 #include <cstddef>
 
+#ifdef __EMSCRIPTEN__
+// Web build: the browser provides WebGL 2 (OpenGL ES 3.0) directly, no loader needed.
+#include <GLES3/gl3.h>
+
+namespace vox::gl {
+using ::GLbitfield;
+using ::GLboolean;
+using ::GLchar;
+using ::GLenum;
+using ::GLfloat;
+using ::GLint;
+using ::GLsizei;
+using ::GLsizeiptr;
+using ::GLubyte;
+using ::GLuint;
+using LoadProc = void* (*)(const char* name);
+inline bool loadGL(LoadProc) { return true; }
+} // namespace vox::gl
+
+#define VOX_GLSL_HEADER "#version 300 es\nprecision highp float;\n"
+
+#else // desktop OpenGL 3.3 core
+
+#define VOX_GLSL_HEADER "#version 330 core\n"
+
 #if defined(_WIN32) && !defined(__CYGWIN__)
 #define VOX_APIENTRY __stdcall
 #else
@@ -101,3 +126,5 @@ using LoadProc = void* (*)(const char* name);
 bool loadGL(LoadProc load);
 
 } // namespace vox::gl
+
+#endif // __EMSCRIPTEN__

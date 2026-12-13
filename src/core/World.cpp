@@ -18,6 +18,9 @@ World::World(uint32_t seed, int renderRadius, size_t threads)
 void World::update(float camX, float camZ) {
     const ChunkPos center{floorDiv(int(std::floor(camX)), CX), floorDiv(int(std::floor(camZ)), CZ)};
 
+    // 0. On the web build jobs run here, a few milliseconds per frame (no-op on desktop).
+    pool_.pump(6.0);
+
     // 1. Collect finished background work.
     std::vector<std::shared_ptr<Chunk>> gens;
     std::vector<MeshResult> meshes;
