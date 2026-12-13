@@ -85,13 +85,27 @@
     onRuntimeInitialized: function () { ready = true; setPlay('Click to play'); }
   };
 
+  var hint = document.getElementById('crosshint');
+  var wasLocked = false;
+
   overlay.addEventListener('click', function () {
     if (!ready) return;
+    overlay.classList.add('hidden');
     canvas.focus();
-    canvas.requestPointerLock();
+    try {
+      var p = canvas.requestPointerLock();
+      if (p && p.catch) p.catch(noLock);
+    } catch (e) { noLock(); }
   });
+  function noLock() {
+    // Pointer lock refused (some browsers / embedded views): keep playing with drag-to-look.
+    hint.textContent = 'Drag to look around \u00b7 click the page to try mouse capture again';
+  }
+  document.addEventListener('pointerlockerror', noLock);
   document.addEventListener('pointerlockchange', function () {
-    overlay.classList.toggle('hidden', document.pointerLockElement === canvas);
+    var locked = document.pointerLockElement === canvas;
+    if (locked) { wasLocked = true; hint.textContent = 'Esc to pause'; }
+    else if (wasLocked) { wasLocked = false; overlay.classList.remove('hidden'); } // Esc = pause
   });
 
   // The engine writes its stats to the page title; show them as a HUD.

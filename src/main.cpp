@@ -106,7 +106,8 @@ void onFramebufferSize(GLFWwindow* w, int width, int height) {
 #ifdef __EMSCRIPTEN__
 EM_BOOL onWebMouseMove(int, const EmscriptenMouseEvent* e, void* user) {
     InputState& in = *static_cast<InputState*>(user);
-    if (in.captured) {
+    // Look around while the pointer is locked, or by dragging if the browser refused the lock.
+    if (in.captured || (e->buttons & 1)) {
         in.mouseDX += float(e->movementX);
         in.mouseDY += float(e->movementY);
     }
