@@ -60,6 +60,7 @@ struct InputState {
     bool vsync = true;
     int selected = 0;
     int fbWidth = 1280, fbHeight = 720;
+    float dragDistance = 0; // web fallback: tells a click apart from a drag-to-look
 };
 
 InputState& input(GLFWwindow* w) { return *static_cast<InputState*>(glfwGetWindowUserPointer(w)); }
@@ -111,17 +112,29 @@ EM_BOOL onWebMouseMove(int, const EmscriptenMouseEvent* e, void* user) {
         in.mouseDX += float(e->movementX);
         in.mouseDY += float(e->movementY);
     }
+    if (!in.captured) in.dragDistance += float(std::abs(e->movementX) + std::abs(e->movementY));
     return EM_TRUE;
 }
 
 EM_BOOL onWebMouseDown(int, const EmscriptenMouseEvent* e, void* user) {
     InputState& in = *static_cast<InputState*>(user);
     if (!in.captured) {
+        in.dragDistance = 0;
         emscripten_request_pointerlock("#canvas", EM_TRUE);
         return EM_TRUE;
     }
     if (e->button == 0) in.leftClick = true;
     if (e->button == 2) in.rightClick = true;
+    return EM_TRUE;
+}
+
+// Without pointer lock, a short click (not a drag) still breaks / places a block.
+EM_BOOL onWebMouseUp(int, const EmscriptenMouseEvent* e, void* user) {
+    InputState& in = *static_cast<InputState*>(user);
+    if (!in.captured && in.dragDistance < 6.0f) {
+        if (e->button == 0) in.leftClick = true;
+        if (e->button == 2) in.rightClick = true;
+    }
     return EM_TRUE;
 }
 #endif
@@ -165,7 +178,8 @@ std::vector<float> blockOutline(int x, int y, int z) {
     return v;
 }
 
-std::vector<float> crosshair(float aspect, Color col) {
+std::vector<float> crosshair(float aspect) {
+    const Color col{0.97f, 0.97f, 0.97f};
     const float s = 0.025f, sx = s / aspect;
     return {-sx, 0, 0, col.r, col.g, col.b, sx, 0, 0, col.r, col.g, col.b,
             0, -s, 0, col.r, col.g, col.b, 0, s, 0, col.r, col.g, col.b};
@@ -274,7 +288,7 @@ void Game::frame() {
 #endif
 
     if (hit) renderer.drawLines(blockOutline(hit->x, hit->y, hit->z), viewProj, true);
-    renderer.drawLines(crosshair(aspect, blockColor(kPalette[in.selected], 2)), Mat4::identity(), false);
+    renderer.drawLines(crosshair(aspect), Mat4::identity(), false);
 
 #ifndef __EMSCRIPTEN__ // the browser presents the frame itself
     glfwSwapBuffers(window);
@@ -344,6 +358,7 @@ int run(int argc, char** argv) {
     glfwSetScrollCallback(window, onScroll);
     emscripten_set_mousemove_callback("#canvas", &game->in, EM_TRUE, onWebMouseMove);
     emscripten_set_mousedown_callback("#canvas", &game->in, EM_TRUE, onWebMouseDown);
+    emscripten_set_mouseup_callback("#canvas", &game->in, EM_TRUE, onWebMouseUp);
     std::printf("Seed %u, render radius %d chunks, time-sliced jobs on the main thread\n", seed, radius);
     emscripten_set_main_loop_arg(webFrame, game, 0, true); // never returns
 #else
